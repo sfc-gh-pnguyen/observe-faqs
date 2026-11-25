@@ -9,6 +9,7 @@ import pandas as pd
 import requests
 import streamlit as st
 import yaml
+from helpers.monitor_create import build_curl, build_powershell, create_warning, monitor_health
 
 _ACTION_ORDER = {"Email": 0, "Webhook": 1, "PagerDuty": 2, "Slack": 3}
 _DETAIL_BATCH_SIZE = 500
@@ -108,103 +109,6 @@ def extract_dataset_ids(detail: dict | None) -> list[str]:
     return ids
 
 
-def strip_nulls(obj):
-    if isinstance(obj, list):
-        return [strip_nulls(v) for v in obj]
-    if isinstance(obj, dict):
-        return {k: strip_nulls(v) for k, v in obj.items() if v is not None}
-    return obj
-
-
-def clean_definition(defn: dict) -> dict:
-    defn = dict(defn)
-    defn.pop("layout", None)
-    if "inputQuery" in defn:
-        iq = dict(defn["inputQuery"])
-        iq.pop("layout", None)
-        if "stages" in iq:
-            cleaned = []
-            for stage in iq["stages"]:
-                stage = dict(stage)
-                stage.pop("layout", None)
-                if isinstance(stage.get("input"), list):
-                    stage["input"] = stage["input"][0]
-                if isinstance(stage.get("input"), dict):
-                    inp = dict(stage["input"])
-                    inp.pop("datasetPath", None)
-                    inp.pop("stageId", None)
-                    stage["input"] = inp
-                cleaned.append(stage)
-            iq["stages"] = cleaned
-        defn["inputQuery"] = iq
-    return defn
-
-
-def _transform_action_rule(rule: dict) -> dict:
-    out = {}
-    if "definition" in rule:
-        d = strip_nulls(dict(rule["definition"]))
-        d.pop("actionId", None)
-        if not d.get("name") and d.get("type"):
-            t = d["type"]
-            if t == "Email" and d.get("email"):
-                addrs = d["email"].get("addresses", [])
-                d["name"] = f"Email {addrs[0] if addrs else 'action'}"
-            elif t == "Webhook":
-                d["name"] = "Webhook action"
-            else:
-                d["name"] = f"{t} action"
-        out["definition"] = d
-    elif "actionId" in rule:
-        out["actionId"] = rule["actionId"]
-    for k in ("levels", "conditions", "sendEndNotifications", "sendRemindersInterval"):
-        if rule.get(k) is not None:
-            out[k] = rule[k]
-    return out
-
-
-def transform_for_create(data: dict) -> dict:
-    body = strip_nulls(json.loads(json.dumps(data)))
-    for k in ("id", "monitorVersion", "effectiveScheduling"):
-        body.pop(k, None)
-    body["name"] = (body.get("name") or "") + " (auto-generated)"
-    if "definition" in body:
-        body["definition"] = clean_definition(body["definition"])
-    if isinstance(body.get("actionRules"), list):
-        body["actionRules"] = [_transform_action_rule(r) for r in body["actionRules"]]
-    ordered = {}
-    for k in ("name", "description", "disabled", "ruleKind", "definition", "actionRules"):
-        if k in body:
-            ordered[k] = body.pop(k)
-    ordered.update(body)
-    return ordered
-
-
-def build_curl_cmd(post_body: dict, host: str, customer_id: str, token: str) -> str:
-    body_json = json.dumps(post_body, indent=2).replace("'", "'\\''")
-    return (
-        f"curl https://{host}/v1/monitors \\\n"
-        f"  --request POST \\\n"
-        f"  --header 'Content-Type: application/json' \\\n"
-        f"  --header 'Authorization: Bearer {customer_id} {token}' \\\n"
-        f"  --data '{body_json}'"
-    )
-
-
-def build_ps_cmd(post_body: dict, host: str, customer_id: str, token: str) -> str:
-    body_json = json.dumps(post_body, indent=2).replace("`", "``").replace("'", "''")
-    return (
-        f"Invoke-RestMethod `\n"
-        f"  -Uri 'https://{host}/v1/monitors' `\n"
-        f"  -Method Post `\n"
-        f"  -Headers @{{\n"
-        f"    'Content-Type' = 'application/json'\n"
-        f"    'Authorization' = 'Bearer {customer_id} {token}'\n"
-        f"  }} `\n"
-        f"  -Body '{body_json}'"
-    )
-
-
 def monitors_to_df(monitors: list[dict]) -> pd.DataFrame:
     rows = []
     for m in monitors:
@@ -214,6 +118,7 @@ def monitors_to_df(monitors: list[dict]) -> pd.DataFrame:
             "Description": m.get("description", ""),
             "Type": m.get("ruleKind", ""),
             "Status": "Disabled" if m.get("disabled") else "Enabled",
+            "Health": monitor_health(m),
             "Last Modified": nano_to_datetime(m.get("monitorVersion")),
         })
     return pd.DataFrame(rows)
@@ -239,7 +144,6 @@ def build_enriched_table_html(
     details_map: dict[str, dict | None],
     customer_id: str,
     domain: str,
-    token: str,
 ) -> str:
     host = _host(customer_id, domain)
     post_data: dict[str, dict] = {}
@@ -255,13 +159,14 @@ def build_enriched_table_html(
             if dataset_ids else "<span class='dim'>—</span>"
         )
 
-        # Build POST commands and stash in JS data object
+        # Build copyable commands without embedding the entered token.
+        warning = create_warning(detail) if detail else None
         if detail:
-            post_body = transform_for_create(detail)
-            post_data[mid] = {
-                "curl": build_curl_cmd(post_body, host, customer_id, token),
-                "ps":   build_ps_cmd(post_body, host, customer_id, token),
-            }
+            if not warning:
+                post_data[mid] = {
+                    "curl": build_curl(detail, host, customer_id),
+                    "ps": build_powershell(detail, host, customer_id),
+                }
 
         # Destination icons with title tooltip
         dest_parts = []
@@ -296,11 +201,13 @@ def build_enriched_table_html(
 
         # POST column
         mid_esc = _esc(mid)
-        if detail:
+        if detail and not warning:
             post_html = (
                 f'<button class="btn-curl" data-mid="{mid_esc}">Copy cURL</button>'
                 f'<button class="btn-ps"   data-mid="{mid_esc}">Copy PowerShell</button>'
             )
+        elif warning:
+            post_html = f'<span class="dim sm" title="{_esc(warning)}">Cannot recreate</span>'
         else:
             post_html = '<span class="dim sm">fetch failed</span>'
 
@@ -312,13 +219,14 @@ def build_enriched_table_html(
             f"<td>{dataset_ids_html}</td>"
             f"<td>{type_html}</td>"
             f"<td>{status_html}</td>"
+            f"<td>{_esc(monitor_health(detail or m))}</td>"
             f"<td class='sm nowrap'>{ts_html}</td>"
             f"<td class='dest'>{dest_html}</td>"
             f"<td><div class='post-btns'>{post_html}</div></td>"
             f"</tr>"
         )
 
-    headers = ["Name", "Monitor ID", "Description", "Dataset ID(s)", "Type", "Status", "Last Modified", "Destination", "POST"]
+    headers = ["Name", "Monitor ID", "Description", "Dataset ID(s)", "Type", "Status", "Health", "Last Modified", "Destination", "POST"]
     thead = "".join(f"<th>{h}</th>" for h in headers)
     tbody = "".join(rows_html)
     post_data_js = json.dumps(post_data)
@@ -456,7 +364,7 @@ document.addEventListener('click', function(e) {{
 def build_csv(monitors: list[dict], details_map: dict[str, dict | None]) -> str:
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(["Name", "Monitor ID", "Description", "Dataset ID(s)", "Type", "Status", "Last Modified", "Destinations", "GET Response (JSON)"])
+    writer.writerow(["Name", "Monitor ID", "Description", "Dataset ID(s)", "Type", "Status", "Health", "Last Modified", "Destinations", "GET Response (JSON)"])
     for m in monitors:
         mid = m.get("id", "")
         detail = details_map.get(mid)
@@ -472,6 +380,7 @@ def build_csv(monitors: list[dict], details_map: dict[str, dict | None]) -> str:
             ", ".join(extract_dataset_ids(detail)),
             m.get("ruleKind", ""),
             "Disabled" if m.get("disabled") else "Enabled",
+            monitor_health(detail or m),
             nano_to_datetime(m.get("monitorVersion")),
             ", ".join(dests),
             json.dumps(detail) if detail else "",
@@ -614,6 +523,6 @@ if st.session_state.get("all_mon_details") is not None:
         )
         st.caption(label)
 
-    table_html = build_enriched_table_html(monitors, details_map, cid, dom, tok)
+    table_html = build_enriched_table_html(monitors, details_map, cid, dom)
     table_height = min(700, max(250, len(monitors) * 40 + 80))
     st.iframe(table_html, height=table_height)

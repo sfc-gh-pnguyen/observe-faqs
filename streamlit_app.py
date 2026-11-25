@@ -1,7 +1,12 @@
 from otel_setup import init_otel
 init_otel()
 
+from pathlib import Path
+import sys
+
 import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "site"))
 
 st.set_page_config(page_title="Observe FAQs", page_icon=":material/visibility:", layout="wide")
 

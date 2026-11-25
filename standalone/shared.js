@@ -2,7 +2,7 @@
 
 /* ── HTML escaping ───────────────────────────────────────────────────────── */
 function esc(s) {
-  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 /* ── Date formatters ─────────────────────────────────────────────────────── */
@@ -53,7 +53,7 @@ function downloadBlob(content, filename, mimeType = 'text/plain') {
 
 function buildCSVString(headers, rows) {
   const csvRows = rows.map(row =>
-    row.map(v => `"${String(v || '').replace(/"/g, '""')}"`).join(',')
+    row.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')
   );
   return headers.join(',') + '\n' + csvRows.join('\n');
 }
@@ -85,6 +85,16 @@ function observeAuthHeaders(cid, tok) {
 function typeBadge(k) {
   const cls = { Promote: 'type-promote', Anomaly: 'type-anomaly', Count: 'type-count', Threshold: 'type-threshold' }[k] || 'type-other';
   return `<span class="type-badge ${cls}">${esc(k || '')}</span>`;
+}
+
+function monitorHealth(m) {
+  return m.health || (m.disabled ? 'Disabled' : 'Unknown');
+}
+
+function healthBadge(m) {
+  const health = monitorHealth(m);
+  const cls = health === 'Running' ? 'stat-enabled' : health === 'Unknown' ? 'type-other' : 'stat-disabled';
+  return `<span class="status-badge ${cls}" title="${esc(m.disabledDetail || m.disabledCause || '')}">${esc(health)}</span>`;
 }
 
 const ACTION_ORDER = { Email: 0, Webhook: 1, PagerDuty: 2, Slack: 3 };
@@ -186,8 +196,13 @@ function transformActionRule(rule) {
 }
 
 function transformForCreate(data) {
-  let body = stripNulls(JSON.parse(JSON.stringify(data)));
-  for (const k of ['id', 'monitorVersion', 'effectiveScheduling']) delete body[k];
+  if (data.ruleKind === 'Composite') throw new Error('Composite monitors cannot be recreated with POST /v1/monitors.');
+  if ((data.actionRules || []).some(r => Object.values(r.definition?.webhook?.headers || {}).some(h => h?.redact))) {
+    throw new Error('Redacted webhook headers require their original values before recreation.');
+  }
+  const writable = ['name', 'description', 'disabled', 'ruleKind', 'definition', 'actionRules',
+    'aiTriagingMode', 'aiSreTriggerLevels', 'aiSreMaxInvestigationsPerMonitor', 'aiSreInvestigationWindowSeconds'];
+  let body = stripNulls(JSON.parse(JSON.stringify(Object.fromEntries(writable.filter(k => k in data).map(k => [k, data[k]])))));
   body.name = (body.name || '') + ' (auto-generated)';
   if (body.definition) body.definition = cleanDefinition(body.definition);
   if (Array.isArray(body.actionRules)) body.actionRules = body.actionRules.map(transformActionRule);
@@ -197,18 +212,18 @@ function transformForCreate(data) {
   return { ...ordered, ...body };
 }
 
-function buildCurlCmd(data, cid, dom, tok) {
+function buildCurlCmd(data, cid, dom) {
   const h = buildObserveHost(cid, dom);
   const body = transformForCreate(data);
   const json = JSON.stringify(body, null, 2).replace(/'/g, "'\\''");
-  return `curl https://${h}/v1/monitors \\\n  --request POST \\\n  --header 'Content-Type: application/json' \\\n  --header 'Authorization: Bearer ${cid} ${tok}' \\\n  --data '${json}'`;
+  return `curl https://${h}/v1/monitors \\\n  --request POST \\\n  --header 'Content-Type: application/json' \\\n  --header "Authorization: Bearer ${cid} $OBSERVE_TOKEN" \\\n  --data '${json}'`;
 }
 
-function buildPSCmd(data, cid, dom, tok) {
+function buildPSCmd(data, cid, dom) {
   const h = buildObserveHost(cid, dom);
   const body = transformForCreate(data);
   const json = JSON.stringify(body, null, 2).replace(/`/g, '``').replace(/'/g, "''");
-  return `Invoke-RestMethod \`\n  -Uri 'https://${h}/v1/monitors' \`\n  -Method Post \`\n  -Headers @{\n    'Content-Type' = 'application/json'\n    'Authorization' = 'Bearer ${cid} ${tok}'\n  } \`\n  -Body '${json}'`;
+  return `Invoke-RestMethod \`\n  -Uri 'https://${h}/v1/monitors' \`\n  -Method Post \`\n  -Headers @{\n    'Content-Type' = 'application/json'\n    'Authorization' = "Bearer ${cid} $env:OBSERVE_TOKEN"\n  } \`\n  -Body '${json}'`;
 }
 
 /* ── Tab switching ───────────────────────────────────────────────────────── */
@@ -253,4 +268,53 @@ function decodeB64(b64) {
 function tryPrettyJson(str) {
   try { return JSON.stringify(JSON.parse(str), null, 2); }
   catch { return str; }
+}
+
+function dashboardVersion(document) {
+  if (document.schemaVersion === 2 || Array.isArray(document.definition?.layout?.sections) ||
+      Array.isArray(document.layout?.sections)) return 'v2';
+  if (Array.isArray(document.stages) || (document.layout && 'stageListLayout' in document.layout)) return 'v0';
+  return null;
+}
+
+function parseDashboard(raw, preferred = 'v2') {
+  const document = JSON.parse(raw);
+  if (!document || typeof document !== 'object' || Array.isArray(document)) throw new Error('Dashboard JSON must be an object.');
+  const version = dashboardVersion(document);
+  if (!version) throw new Error('Unrecognized dashboard definition; expected v2 or v0 JSON.');
+  if (preferred === 'v0' && version !== 'v0') throw new Error('This is a v2 dashboard. Select v2 to use it.');
+  return { document, version };
+}
+
+function dashboardName(document, fallback = '') {
+  const name = typeof document.name === 'string' && document.name.trim() ? document.name : fallback;
+  return name.replace(/[\r\n]+/g, ' ').trim();
+}
+
+function encodeDashboard(raw, preferred = 'v2', fallbackName = '') {
+  const { document, version } = parseDashboard(raw, preferred);
+  const name = dashboardName(document, fallbackName);
+  if (!name) throw new Error('This dashboard JSON has no name. Enter a dashboard name to use in the copied header.');
+  const encoded = btoa(Array.from(new TextEncoder().encode(JSON.stringify(document)), byte => String.fromCharCode(byte)).join(''));
+  return { output: `Observe Copied Dashboard\n${name}\n/* Observe!Start ${encoded} Observe!End */`, name, version };
+}
+
+function decodeDashboard(text, preferred = 'v2') {
+  const start = '/* Observe!Start ';
+  const end = ' Observe!End */';
+  let token = text.trim(), headerName = '';
+  if (text.includes(start)) {
+    const begin = text.indexOf(start), finish = text.indexOf(end, begin + start.length);
+    if (finish < 0) throw new Error('Malformed Observe dashboard wrapper.');
+    const lines = text.slice(0, begin).trim().split(/\r?\n/);
+    if (lines.length >= 2 && lines[lines.length - 2].trim() === 'Observe Copied Dashboard') headerName = lines[lines.length - 1].trim();
+    token = text.slice(begin + start.length, finish).replace(/\s/g, '');
+  }
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(token)) {
+    throw new Error('Invalid base64 dashboard data.');
+  }
+  const bytes = Uint8Array.from(atob(token), char => char.charCodeAt(0));
+  const { document, version } = parseDashboard(new TextDecoder('utf-8', { fatal: true }).decode(bytes), preferred);
+  const name = dashboardName(document, headerName);
+  return { output: JSON.stringify(document, null, 2), name, version, mismatch: !!(headerName && document.name && headerName !== name) };
 }

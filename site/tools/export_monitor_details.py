@@ -1,6 +1,7 @@
 import json
 import streamlit as st
 import requests
+from helpers.monitor_create import build_curl as create_curl, create_warning, monitor_health
 
 
 def fetch_monitor(customer_id: str, domain: str, monitor_id: str, token: str) -> dict:
@@ -15,89 +16,9 @@ def fetch_monitor(customer_id: str, domain: str, monitor_id: str, token: str) ->
     return resp.json()
 
 
-def strip_nulls(obj):
-    if isinstance(obj, list):
-        return [strip_nulls(v) for v in obj]
-    if isinstance(obj, dict):
-        return {k: strip_nulls(v) for k, v in obj.items() if v is not None}
-    return obj
-
-
-def clean_definition(defn: dict) -> dict:
-    defn = dict(defn)
-    defn.pop("layout", None)
-    if "inputQuery" in defn:
-        iq = dict(defn["inputQuery"])
-        iq.pop("layout", None)
-        if "stages" in iq:
-            cleaned_stages = []
-            for stage in iq["stages"]:
-                stage = dict(stage)
-                stage.pop("layout", None)
-                if isinstance(stage.get("input"), list):
-                    stage["input"] = stage["input"][0]
-                if isinstance(stage.get("input"), dict):
-                    inp = dict(stage["input"])
-                    inp.pop("datasetPath", None)
-                    inp.pop("stageId", None)
-                    stage["input"] = inp
-                cleaned_stages.append(stage)
-            iq["stages"] = cleaned_stages
-        defn["inputQuery"] = iq
-    return defn
-
-
-def transform_action_rule(rule: dict) -> dict:
-    out = {}
-    if "definition" in rule:
-        d = strip_nulls(dict(rule["definition"]))
-        d.pop("actionId", None)
-        if not d.get("name") and d.get("type"):
-            t = d["type"]
-            if t == "Email" and d.get("email"):
-                addrs = d["email"].get("addresses", [])
-                d["name"] = f"Email {addrs[0] if addrs else 'action'}"
-            elif t == "Webhook":
-                d["name"] = "Webhook action"
-            else:
-                d["name"] = f"{t} action"
-        out["definition"] = d
-    elif "actionId" in rule:
-        out["actionId"] = rule["actionId"]
-    for k in ("levels", "conditions", "sendEndNotifications", "sendRemindersInterval"):
-        if rule.get(k) is not None:
-            out[k] = rule[k]
-    return out
-
-
-def transform_for_create(data: dict) -> dict:
-    body = strip_nulls(json.loads(json.dumps(data)))
-    for k in ("id", "monitorVersion", "effectiveScheduling"):
-        body.pop(k, None)
-    body["name"] = (body.get("name") or "") + " (auto-generated)"
-    if "definition" in body:
-        body["definition"] = clean_definition(body["definition"])
-    if isinstance(body.get("actionRules"), list):
-        body["actionRules"] = [transform_action_rule(r) for r in body["actionRules"]]
-    ordered = {}
-    for k in ("name", "description", "disabled", "ruleKind", "definition", "actionRules"):
-        if k in body:
-            ordered[k] = body.pop(k)
-    ordered.update(body)
-    return ordered
-
-
-def build_curl(data: dict, customer_id: str, domain: str, token: str) -> str:
+def build_curl(data: dict, customer_id: str, domain: str) -> str:
     host = f"{customer_id}.{domain}.observeinc.com" if domain else f"{customer_id}.observeinc.com"
-    body = transform_for_create(data)
-    body_json = json.dumps(body, indent=2).replace("'", "'\\''")
-    return (
-        f"curl https://{host}/v1/monitors \\\n"
-        f"  --request POST \\\n"
-        f"  --header 'Content-Type: application/json' \\\n"
-        f"  --header 'Authorization: Bearer {customer_id} {token}' \\\n"
-        f"  --data '{body_json}'"
-    )
+    return create_curl(data, host, customer_id)
 
 
 _ACTION_ORDER = {"Email": 0, "Webhook": 1, "PagerDuty": 2, "Slack": 3}
@@ -189,7 +110,7 @@ if st.session_state.get("monitor_data") is not None:
         st.markdown(f"`{rule_kind}`")
     with meta_cols[2]:
         st.caption("Status")
-        st.markdown(f"`{status_label}`")
+        st.markdown(f"`{status_label}` / `{monitor_health(data)}`")
     with meta_cols[3]:
         st.caption("Action Rules")
         if action_rules:
@@ -207,5 +128,9 @@ if st.session_state.get("monitor_data") is not None:
         st.code(json.dumps(data, indent=2), language="json")
 
     with tab_curl:
-        curl_cmd = build_curl(data, cid, dom, tok)
-        st.code(curl_cmd, language="bash")
+        warning = create_warning(data)
+        if warning:
+            st.warning(warning)
+        else:
+            st.caption("Set OBSERVE_TOKEN in your shell before running this command.")
+            st.code(build_curl(data, cid, dom), language="bash")

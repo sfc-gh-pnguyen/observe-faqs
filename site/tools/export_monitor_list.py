@@ -2,6 +2,7 @@ import streamlit as st
 import requests
 import pandas as pd
 from datetime import datetime
+from helpers.monitor_create import monitor_health
 
 
 def nano_to_datetime(ns: int | str | None) -> str:
@@ -37,6 +38,7 @@ def monitors_to_df(monitors: list[dict]) -> pd.DataFrame:
             "Description": m.get("description", ""),
             "Monitor Type": m.get("ruleKind", ""),
             "Status": "Disabled" if m.get("disabled") else "Enabled",
+            "Health": monitor_health(m),
             "Last Modified": nano_to_datetime(m.get("monitorVersion")),
         })
     return pd.DataFrame(rows)
