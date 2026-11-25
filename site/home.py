@@ -5,6 +5,7 @@ st.write(
     "This app provides resources and tools for working with Observe. "
     "Use the navigation on the left to explore FAQs or use the export tools."
 )
+st.markdown("[Open the standalone version](https://sfc-gh-pnguyen.github.io/observe-faqs/standalone/)")
 
 st.subheader("What's available")
 col1, col2 = st.columns(2)
