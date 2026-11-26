@@ -1,6 +1,7 @@
 # Observe FAQS
 
 [Open the standalone tool](https://sfc-gh-pnguyen.github.io/observe-faqs/standalone/).
+The main `standalone/index.html` contains every tool and works as a single file.
 
 Each tool page is self-contained and can be shared directly:
 
