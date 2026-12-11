@@ -11,6 +11,8 @@ END = " Observe!End */"
 
 
 def dashboard_version(document: dict) -> str | None:
+    if document.get("type") == "dashboard" and isinstance(document.get("data"), dict):
+        return dashboard_version(document["data"])
     if document.get("schemaVersion") == 2 or (
         isinstance(document.get("definition"), dict)
         and isinstance(document["definition"].get("layout"), dict)
@@ -28,6 +30,8 @@ def dashboard_version(document: dict) -> str | None:
 
 def dashboard_name(document: dict, fallback: str = "") -> str:
     name = document.get("name") if isinstance(document, dict) else None
+    if not name and document.get("type") == "dashboard" and isinstance(document.get("data"), dict):
+        name = document["data"].get("name")
     value = name if isinstance(name, str) and name.strip() else fallback
     return re.sub(r"[\r\n]+", " ", value).strip()
 
@@ -72,4 +76,4 @@ def decode_dashboard(text: str, preferred: str = "v2") -> tuple[str, str, str, b
         raise ValueError("Invalid base64 dashboard data.") from error
     document, version = parse_dashboard(raw, preferred)
     name = dashboard_name(document, header_name)
-    return json.dumps(document, indent=2, ensure_ascii=False), name, version, bool(header_name and document.get("name") and header_name != name)
+    return json.dumps(document, indent=2, ensure_ascii=False), name, version, bool(header_name and name and header_name != name)

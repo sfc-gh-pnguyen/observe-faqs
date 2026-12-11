@@ -19,9 +19,12 @@ your shell before running a command. `GET /v1/datasets` exports documented
 metadata only; its response does not contain dataset OPAL definitions.
 
 The dashboard Base64 tools prefer v2 definitions and accept v0 definitions as
-a fallback. Choose **v0 only** to reject v2 input. They preserve the input
-schema rather than converting between versions; for bare v2 definitions without
-a `name`, enter a dashboard name for the copied header.
+a fallback, including Observe clipboard payloads with a `type: dashboard`
+envelope and a definition in `data`. Choose **v0 only** to reject v2 input.
+They preserve the entire input envelope (including dataset bindings) rather
+than converting between versions. For bare v2 definitions without a `name`,
+enter a dashboard name for the copied header. If you edit decoded clipboard
+JSON, keep the envelope when re-encoding it.
 
 ### How to run it on your own machine
 

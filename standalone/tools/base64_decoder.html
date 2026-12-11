@@ -408,6 +408,9 @@ function observeAuthHeaders(cid, tok) {
 }
 
 function dashboardVersion(document) {
+  if (document.type === 'dashboard' && document.data && typeof document.data === 'object' && !Array.isArray(document.data)) {
+    return dashboardVersion(document.data);
+  }
   if (document.schemaVersion === 2 || Array.isArray(document.definition?.layout?.sections) ||
       Array.isArray(document.layout?.sections)) return 'v2';
   if (Array.isArray(document.stages) || (document.layout && 'stageListLayout' in document.layout)) return 'v0';
@@ -424,7 +427,10 @@ function parseDashboard(raw, preferred = 'v2') {
 }
 
 function dashboardName(document, fallback = '') {
-  const name = typeof document.name === 'string' && document.name.trim() ? document.name : fallback;
+  const embedded = document.type === 'dashboard' && document.data && typeof document.data === 'object' && !Array.isArray(document.data)
+    ? document.data.name : undefined;
+  const name = typeof document.name === 'string' && document.name.trim() ? document.name
+    : typeof embedded === 'string' && embedded.trim() ? embedded : fallback;
   return name.replace(/[\r\n]+/g, ' ').trim();
 }
 
@@ -445,7 +451,7 @@ function decodeDashboard(text, preferred = 'v2') {
   const bytes = Uint8Array.from(atob(token), char => char.charCodeAt(0));
   const { document, version } = parseDashboard(new TextDecoder('utf-8', { fatal: true }).decode(bytes), preferred);
   const name = dashboardName(document, headerName);
-  return { output: JSON.stringify(document, null, 2), name, version, mismatch: !!(headerName && document.name && headerName !== name) };
+  return { output: JSON.stringify(document, null, 2), name, version, mismatch: !!(headerName && name && headerName !== name) };
 }
 </script>
 <script>

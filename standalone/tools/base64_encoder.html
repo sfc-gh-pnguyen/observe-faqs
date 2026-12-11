@@ -415,6 +415,9 @@ function observeAuthHeaders(cid, tok) {
 }
 
 function dashboardVersion(document) {
+  if (document.type === 'dashboard' && document.data && typeof document.data === 'object' && !Array.isArray(document.data)) {
+    return dashboardVersion(document.data);
+  }
   if (document.schemaVersion === 2 || Array.isArray(document.definition?.layout?.sections) ||
       Array.isArray(document.layout?.sections)) return 'v2';
   if (Array.isArray(document.stages) || (document.layout && 'stageListLayout' in document.layout)) return 'v0';
@@ -431,7 +434,10 @@ function parseDashboard(raw, preferred = 'v2') {
 }
 
 function dashboardName(document, fallback = '') {
-  const name = typeof document.name === 'string' && document.name.trim() ? document.name : fallback;
+  const embedded = document.type === 'dashboard' && document.data && typeof document.data === 'object' && !Array.isArray(document.data)
+    ? document.data.name : undefined;
+  const name = typeof document.name === 'string' && document.name.trim() ? document.name
+    : typeof embedded === 'string' && embedded.trim() ? embedded : fallback;
   return name.replace(/[\r\n]+/g, ' ').trim();
 }
 
